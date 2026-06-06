@@ -47,6 +47,13 @@ function authRequired(req, res, next) {
   next();
 }
 
+/** Requires an authenticated admin; responds 401/403 otherwise. */
+function adminRequired(req, res, next) {
+  if (!req.user) return res.status(401).json({ error: 'Authentication required' });
+  if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin access required' });
+  next();
+}
+
 const router = express.Router();
 
 router.post('/signup', async (req, res) => {
@@ -161,4 +168,4 @@ router.get('/google/callback', async (req, res) => {
   }
 });
 
-module.exports = { router, authOptional, authRequired, signToken };
+module.exports = { router, authOptional, authRequired, adminRequired, signToken };

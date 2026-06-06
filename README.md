@@ -24,9 +24,15 @@ playground-app/
 - **Accounts.** Users can sign up / sign in with email + password or **Google
   OAuth**. A signed-in user's playgrounds are scoped to their account (via a
   JWT), so they're available on any device after signing in.
-- **Anonymous fallback.** Without signing in, each browser generates a random
-  "owner key" (stored in `localStorage`) that scopes its saved playgrounds, so
-  visitors still get private history without logging in.
+- **Saving & sharing require sign-in.** Anyone can open the editor and run code,
+  but **saving** and **sharing** require an account.
+- **Admin.** A user with `role: admin` gets a small dashboard (total users,
+  playgrounds, and shared playgrounds) and a sidebar listing **every account's**
+  playgrounds (with the owner's name/email). The admin can open any playground
+  **read-only** — they can view the files but cannot edit or delete them. Seed an
+  admin with `node scripts/seedAdmin.js <email> <password> [name]`.
+- **Theme.** A sun/moon toggle in the toolbar switches between dark and light
+  mode (persisted in `localStorage`).
 - **Sharing.** Saving a playground assigns it a public `shareId`. The share link
   `/<host>/share/<shareId>` is viewable by anyone, no key required. Visitors can
   edit a shared playground freely, but their edits are local — saving creates a
@@ -106,4 +112,8 @@ header (signed-in user) or an `x-owner-key` header (anonymous browser key).
 | GET    | `/api/projects/:id`           | owner         | Get your project                  |
 | PUT    | `/api/projects/:id`           | owner         | Update your project               |
 | DELETE | `/api/projects/:id`           | owner         | Delete your project               |
+| POST   | `/api/projects/:id/share`     | owner         | Mark a project as shared          |
 | GET    | `/api/public/:shareId`        | no            | Get a shared project              |
+| GET    | `/api/admin/stats`            | admin         | Dashboard counts                  |
+| GET    | `/api/admin/projects`         | admin         | List all projects + owner info    |
+| GET    | `/api/admin/projects/:id`     | admin         | View any project (read-only)      |

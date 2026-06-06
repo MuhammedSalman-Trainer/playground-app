@@ -10,6 +10,7 @@ const userSchema = new mongoose.Schema(
     // Google account id (sub) when the user has linked Google.
     googleId: { type: String, default: null, index: true },
     provider: { type: String, enum: ['local', 'google'], default: 'local' },
+    role: { type: String, enum: ['user', 'admin'], default: 'user' },
   },
   { timestamps: true }
 );
@@ -22,6 +23,7 @@ userSchema.methods.toPublicJSON = function toPublicJSON() {
     name: this.name,
     avatar: this.avatar,
     provider: this.provider,
+    role: this.role,
   };
 };
 

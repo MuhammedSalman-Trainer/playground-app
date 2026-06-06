@@ -5,6 +5,7 @@ import Editor from '@monaco-editor/react'
 import { api } from './api'
 import { useAuth } from './AuthContext'
 import AuthModal from './AuthModal'
+import { getStoredTheme, applyTheme } from './theme'
 import styles from './Playground.module.css'
 
 const DEFAULT_HTML = `<div class="card">
@@ -72,6 +73,12 @@ function Playground() {
 
   const { user, logout } = useAuth()
   const [authOpen, setAuthOpen] = useState(false)
+  const isAdmin = user?.role === 'admin'
+
+  // Admin: dashboard stats + read-only viewing of any account's playground.
+  const [adminStats, setAdminStats] = useState(null)
+  const [viewingOwner, setViewingOwner] = useState(null) // owner of an opened admin project
+  const readOnly = Boolean(viewingOwner)
 
   const [html, setHtml] = useState(DEFAULT_HTML)
   const [css, setCss] = useState(DEFAULT_CSS)
@@ -99,14 +106,28 @@ function Playground() {
   const [logs, setLogs] = useState([])
   const [consoleOpen, setConsoleOpen] = useState(false)
 
+  // Light/dark theme.
+  const [theme, setTheme] = useState(getStoredTheme)
+  useEffect(() => {
+    applyTheme(theme)
+  }, [theme])
+  const toggleTheme = useCallback(() => {
+    setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
+  }, [])
+
   const loadProjects = useCallback(async (searchTerm = '') => {
+    if (!user) {
+      setProjects([])
+      return
+    }
     try {
-      const data = await api.list(searchTerm)
+      // Admins see every account's playgrounds; everyone else sees their own.
+      const data = isAdmin ? await api.admin.list(searchTerm) : await api.list(searchTerm)
       setProjects(data.projects || [])
     } catch (err) {
       console.error('Failed to load playgrounds:', err)
     }
-  }, [])
+  }, [user, isAdmin])
 
   // Initial list load (debounced when searching). Reloads when the signed-in
   // user changes, since projects are scoped to the current account.
@@ -115,6 +136,20 @@ function Playground() {
     const t = setTimeout(() => loadProjects(search), 250)
     return () => clearTimeout(t)
   }, [search, shareMode, loadProjects, user])
+
+  // Admin dashboard stats.
+  useEffect(() => {
+    if (!isAdmin) {
+      setAdminStats(null)
+      return
+    }
+    let cancelled = false
+    api.admin
+      .stats()
+      .then((s) => { if (!cancelled) setAdminStats(s) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [isAdmin, projects])
 
   // Load a shared (public) playground.
   useEffect(() => {
@@ -259,6 +294,7 @@ ${js}
     setTitle('Untitled')
     setProjectId(null)
     setCurrentShareId(null)
+    setViewingOwner(null)
     setLogs([])
   }, [])
 
@@ -269,7 +305,8 @@ ${js}
 
   const openProject = useCallback(async (id) => {
     try {
-      const data = await api.get(id)
+      // Admins open any account's playground read-only (via the admin route).
+      const data = isAdmin ? await api.admin.get(id) : await api.get(id)
       const p = data.project
       setHtml(p.html || '')
       setCss(p.css || '')
@@ -277,17 +314,27 @@ ${js}
       setTitle(p.title || 'Untitled')
       setProjectId(p.id)
       setCurrentShareId(p.shareId)
+      setViewingOwner(isAdmin ? p.owner || { email: 'unknown' } : null)
       setLogs([])
       if (shareMode) navigate('/')
     } catch (err) {
       toast.error(err.message || 'Failed to open project')
     }
-  }, [shareMode, navigate])
+  }, [shareMode, navigate, isAdmin])
 
   // Saves the current editor state. In share mode (or when there is no owned
   // project yet) this creates a brand-new project so the original is untouched.
   // Returns the project's share id on success, or null on failure.
   const handleSave = useCallback(async () => {
+    if (!user) {
+      toast.info('Sign in to save your playground')
+      setAuthOpen(true)
+      return null
+    }
+    if (readOnly) {
+      toast.info('This is a read-only view')
+      return null
+    }
     setSaving(true)
     try {
       const payload = { title: title || 'Untitled', html, css, js }
@@ -295,7 +342,7 @@ ${js}
         await api.update(projectId, payload)
         toast.success('Saved')
         loadProjects(search)
-        return currentShareId
+        return { id: projectId, shareId: currentShareId }
       }
       const data = await api.create(payload)
       setProjectId(data.id)
@@ -303,27 +350,41 @@ ${js}
       if (shareMode) navigate('/')
       toast.success('Saved as a new copy')
       loadProjects(search)
-      return data.shareId
+      return { id: data.id, shareId: data.shareId }
     } catch (err) {
       toast.error(err.message || 'Failed to save')
       return null
     } finally {
       setSaving(false)
     }
-  }, [title, html, css, js, projectId, currentShareId, shareMode, loadProjects, search, navigate])
+  }, [user, readOnly, title, html, css, js, projectId, currentShareId, shareMode, loadProjects, search, navigate])
 
   const handleShare = useCallback(async () => {
-    let share = (!shareMode && projectId) ? currentShareId : null
-    if (!share) {
-      share = await handleSave()
-      if (!share) return
+    if (!user) {
+      toast.info('Sign in to share your playground')
+      setAuthOpen(true)
+      return
     }
+    if (readOnly) {
+      toast.info('This is a read-only view')
+      return
+    }
+    let id = (!shareMode && projectId) ? projectId : null
+    let share = id ? currentShareId : null
+    if (!share) {
+      const saved = await handleSave()
+      if (!saved) return
+      id = saved.id
+      share = saved.shareId
+    }
+    // Record the share so it counts toward admin stats (best-effort).
+    if (id) api.share(id).catch(() => {})
     const url = `${window.location.origin}/share/${share}`
     navigator.clipboard?.writeText(url).then(
       () => toast.success('Share link copied to clipboard'),
       () => toast.info(url)
     )
-  }, [currentShareId, projectId, shareMode, handleSave])
+  }, [user, readOnly, currentShareId, projectId, shareMode, handleSave])
 
   const handleDelete = useCallback(async (id, e) => {
     e.stopPropagation()
@@ -346,7 +407,9 @@ ${js}
           {sidebarOpen ? (
             <>
               <div className={styles.sidebarHeader}>
-                <span className={styles.sidebarTitle}>Playgrounds</span>
+                <span className={styles.sidebarTitle}>
+                  {isAdmin ? 'All Playgrounds' : 'Playgrounds'}
+                </span>
                 <button
                   className={styles.iconBtn}
                   title="Collapse sidebar"
@@ -355,19 +418,43 @@ ${js}
                   «
                 </button>
               </div>
+
+              {isAdmin && (
+                <div className={styles.dashboard}>
+                  <div className={styles.statCard}>
+                    <span className={styles.statValue}>{adminStats?.userCount ?? '—'}</span>
+                    <span className={styles.statLabel}>Users</span>
+                  </div>
+                  <div className={styles.statCard}>
+                    <span className={styles.statValue}>{adminStats?.projectCount ?? '—'}</span>
+                    <span className={styles.statLabel}>Playgrounds</span>
+                  </div>
+                  <div className={styles.statCard}>
+                    <span className={styles.statValue}>{adminStats?.sharedCount ?? '—'}</span>
+                    <span className={styles.statLabel}>Shared</span>
+                  </div>
+                </div>
+              )}
+
               <button className={styles.newBtn} onClick={handleNew}>
                 + New Exercise
               </button>
               <input
                 className={styles.searchInput}
                 type="text"
-                placeholder="Search saved…"
+                placeholder={isAdmin ? 'Search all…' : 'Search saved…'}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
               <div className={styles.projectList}>
                 {projects.length === 0 ? (
-                  <div className={styles.emptyNote}>No saved playgrounds yet.</div>
+                  <div className={styles.emptyNote}>
+                    {!user
+                      ? 'Sign in to save and view your playgrounds.'
+                      : isAdmin
+                        ? 'No playgrounds created yet.'
+                        : 'No saved playgrounds yet.'}
+                  </div>
                 ) : (
                   projects.map((p) => (
                     <div
@@ -376,16 +463,26 @@ ${js}
                       onClick={() => openProject(p.id)}
                     >
                       <div className={styles.projectInfo}>
-                        <div className={styles.projectName}>{p.title}</div>
+                        <div className={styles.projectName}>
+                          {p.title}
+                          {isAdmin && p.shared && <span className={styles.sharedTag}>shared</span>}
+                        </div>
+                        {isAdmin && p.owner && (
+                          <div className={styles.projectOwner} title={p.owner.email}>
+                            {p.owner.name ? `${p.owner.name} · ` : ''}{p.owner.email}
+                          </div>
+                        )}
                         <div className={styles.projectDate}>{formatDate(p.updatedAt)}</div>
                       </div>
-                      <button
-                        className={styles.deleteBtn}
-                        title="Delete"
-                        onClick={(e) => handleDelete(p.id, e)}
-                      >
-                        ✕
-                      </button>
+                      {!isAdmin && (
+                        <button
+                          className={styles.deleteBtn}
+                          title="Delete"
+                          onClick={(e) => handleDelete(p.id, e)}
+                        >
+                          ✕
+                        </button>
+                      )}
                     </div>
                   ))
                 )}
@@ -409,6 +506,11 @@ ${js}
           {shareMode && (
             <span className={styles.shareBadge}>Shared copy — edits won&apos;t affect the original</span>
           )}
+          {readOnly && (
+            <span className={styles.readonlyBadge}>
+              Read-only · {viewingOwner?.email || 'unknown'}
+            </span>
+          )}
           <input
             className={styles.titleInput}
             type="text"
@@ -417,12 +519,33 @@ ${js}
             placeholder="Untitled"
           />
           <div className={styles.toolbarActions}>
-            <button className={styles.saveBtn} onClick={handleSave} disabled={saving}>
-              {saving ? 'Saving…' : shareMode ? 'Save a copy' : 'Save'}
+            <button
+              className={styles.themeToggle}
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              aria-label="Toggle color theme"
+            >
+              {theme === 'dark' ? (
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                </svg>
+              )}
             </button>
-            <button className={styles.shareBtn} onClick={handleShare} disabled={saving}>
-              Share
-            </button>
+            {!readOnly && (
+              <>
+                <button className={styles.saveBtn} onClick={handleSave} disabled={saving}>
+                  {saving ? 'Saving…' : shareMode ? 'Save a copy' : 'Save'}
+                </button>
+                <button className={styles.shareBtn} onClick={handleShare} disabled={saving}>
+                  Share
+                </button>
+              </>
+            )}
             <div className={styles.authArea}>
               {user ? (
                 <div className={styles.userBox}>
@@ -463,7 +586,7 @@ ${js}
             <div className={styles.editorWrapper}>
               <Editor
                 height="100%"
-                theme="vs-dark"
+                theme={theme === 'light' ? 'light' : 'vs-dark'}
                 path={activeTab}
                 language={activeLanguage}
                 value={valueForTab()}
@@ -475,6 +598,7 @@ ${js}
                   automaticLayout: true,
                   tabSize: 2,
                   wordWrap: 'on',
+                  readOnly,
                 }}
               />
             </div>

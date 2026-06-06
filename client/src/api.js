@@ -30,5 +30,12 @@ export const api = {
   update: (id, payload) =>
     request(`/api/projects/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   remove: (id) => request(`/api/projects/${id}`, { method: 'DELETE' }),
+  share: (id) => request(`/api/projects/${id}/share`, { method: 'POST' }),
   getPublic: (shareId) => request(`/api/public/${shareId}`, {}, false),
+  admin: {
+    stats: () => request('/api/admin/stats'),
+    list: (search) =>
+      request(`/api/admin/projects${search ? `?search=${encodeURIComponent(search)}` : ''}`),
+    get: (id) => request(`/api/admin/projects/${id}`),
+  },
 }

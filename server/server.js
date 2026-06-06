@@ -4,7 +4,7 @@ const cors = require('cors');
 const path = require('path');
 const { connectDB } = require('./db');
 const store = require('./store');
-const { router: authRouter, authOptional } = require('./auth');
+const { router: authRouter, authOptional, authRequired, adminRequired } = require('./auth');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -29,20 +29,15 @@ app.use(authOptional);
 app.use('/api/auth', authRouter);
 
 /**
- * Resolves the "owner" of a project. Signed-in users own their projects under a
- * stable "u:<userId>" key; anonymous visitors fall back to the random
- * `x-owner-key` their browser generates and stores in localStorage.
+ * Resolves the "owner" of a project. Saving/sharing now requires sign-in, so a
+ * valid token is mandatory; the owner key is derived from the user id.
  */
 function resolveOwner(req, res, next) {
-  if (req.user) {
-    req.ownerKey = `u:${req.user._id.toString()}`;
-    return next();
+  if (!req.user) {
+    return res.status(401).json({ error: 'Sign in to save and share playgrounds' });
   }
-  const ownerKey = req.header('x-owner-key');
-  if (!ownerKey) {
-    return res.status(401).json({ error: 'Missing owner key' });
-  }
-  req.ownerKey = ownerKey;
+  req.ownerKey = `u:${req.user._id.toString()}`;
+  req.userId = req.user._id;
   next();
 }
 
@@ -77,7 +72,14 @@ app.get('/api/projects', resolveOwner, async (req, res, next) => {
 app.post('/api/projects', resolveOwner, async (req, res, next) => {
   try {
     const { title, html, css, js } = req.body || {};
-    const project = await store.create({ title, html, css, js, ownerKey: req.ownerKey });
+    const project = await store.create({
+      title,
+      html,
+      css,
+      js,
+      ownerKey: req.ownerKey,
+      userId: req.userId,
+    });
     res.status(201).json({ id: project.id, shareId: project.shareId });
   } catch (err) {
     next(err);
@@ -120,6 +122,56 @@ app.delete('/api/projects/:id', resolveOwner, async (req, res, next) => {
     const ok = await store.remove(req.params.id, req.ownerKey);
     if (!ok) return res.status(404).json({ error: 'Project not found' });
     res.json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Mark a project as shared (records the share for admin stats).
+app.post('/api/projects/:id/share', resolveOwner, async (req, res, next) => {
+  try {
+    const updated = await store.markShared(req.params.id, req.ownerKey);
+    if (!updated) return res.status(404).json({ error: 'Project not found' });
+    res.json({ shareId: updated.shareId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ----- Admin (role: admin) -----
+app.get('/api/admin/stats', authRequired, adminRequired, async (req, res, next) => {
+  try {
+    res.json(await store.stats());
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/admin/projects', authRequired, adminRequired, async (req, res, next) => {
+  try {
+    res.json({ projects: await store.listAll(req.query.search) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/admin/projects/:id', authRequired, adminRequired, async (req, res, next) => {
+  try {
+    const project = await store.getAny(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    res.json({
+      project: {
+        id: project.id,
+        shareId: project.shareId,
+        title: project.title,
+        html: project.html,
+        css: project.css,
+        js: project.js,
+        shared: project.shared,
+        updatedAt: project.updatedAt,
+        owner: project.owner,
+      },
+    });
   } catch (err) {
     next(err);
   }

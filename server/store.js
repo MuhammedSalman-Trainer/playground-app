@@ -1,112 +1,72 @@
 /**
- * Tiny file-based JSON store - zero native dependencies so it installs and
- * deploys anywhere. Swap this module for a real database later if needed
- * (the exported function signatures are all you have to keep).
+ * MongoDB-backed project store. The exported function signatures match the
+ * previous file-based store, but they are now async (return Promises).
+ *
+ * `ownerKey` is whatever identity owns a project: "u:<userId>" for signed-in
+ * users, or an anonymous browser key for logged-out visitors.
  */
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
+const Project = require('./models/Project');
 
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const DATA_FILE = path.join(DATA_DIR, 'projects.json');
-
-function ensureFile() {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (!fs.existsSync(DATA_FILE)) fs.writeFileSync(DATA_FILE, '[]', 'utf8');
-}
-
-function readAll() {
-  ensureFile();
-  try {
-    return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) || [];
-  } catch {
-    return [];
-  }
-}
-
-function writeAll(projects) {
-  ensureFile();
-  fs.writeFileSync(DATA_FILE, JSON.stringify(projects, null, 2), 'utf8');
-}
-
-function generateId() {
-  return crypto.randomBytes(8).toString('hex');
-}
-
-function generateShareId() {
-  return crypto.randomBytes(9).toString('base64url'); // ~12 url-safe chars
+function toListItem(p) {
+  return {
+    id: p.id,
+    shareId: p.shareId,
+    title: p.title,
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+  };
 }
 
 const store = {
   /** List a single owner's projects (lightweight), newest first, optional search. */
-  list(ownerKey, search) {
-    const term = (search || '').toLowerCase();
-    return readAll()
-      .filter((p) => p.ownerKey === ownerKey)
-      .filter((p) => (term ? (p.title || '').toLowerCase().includes(term) : true))
-      .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))
-      .map((p) => ({
-        id: p.id,
-        shareId: p.shareId,
-        title: p.title,
-        createdAt: p.createdAt,
-        updatedAt: p.updatedAt,
-      }));
+  async list(ownerKey, search) {
+    const query = { ownerKey };
+    if (search) {
+      query.title = { $regex: search, $options: 'i' };
+    }
+    const docs = await Project.find(query).sort({ updatedAt: -1 }).lean();
+    return docs.map(toListItem);
   },
 
   /** Get an owner's full project by id. */
-  getOwned(id, ownerKey) {
-    return readAll().find((p) => p.id === id && p.ownerKey === ownerKey) || null;
+  async getOwned(id, ownerKey) {
+    return Project.findOne({ id, ownerKey }).lean();
   },
 
-  /** Get a project publicly by its share id (no owner data exposed by caller). */
-  getByShareId(shareId) {
-    return readAll().find((p) => p.shareId === shareId) || null;
+  /** Get a project publicly by its share id. */
+  async getByShareId(shareId) {
+    return Project.findOne({ shareId }).lean();
   },
 
   /** Create a new project. */
-  create({ title, html, css, js, ownerKey }) {
-    const projects = readAll();
-    const now = new Date().toISOString();
-    const project = {
-      id: generateId(),
-      shareId: generateShareId(),
+  async create({ title, html, css, js, ownerKey }) {
+    const project = await Project.create({
       ownerKey,
       title: title || 'Untitled',
       html: html || '',
       css: css || '',
       js: js || '',
-      createdAt: now,
-      updatedAt: now,
-    };
-    projects.push(project);
-    writeAll(projects);
-    return project;
+    });
+    return project.toObject();
   },
 
   /** Update an owner's project. Returns the updated project or null. */
-  update(id, ownerKey, { title, html, css, js }) {
-    const projects = readAll();
-    const idx = projects.findIndex((p) => p.id === id && p.ownerKey === ownerKey);
-    if (idx === -1) return null;
-    const p = projects[idx];
-    if (title !== undefined) p.title = title;
-    if (html !== undefined) p.html = html;
-    if (css !== undefined) p.css = css;
-    if (js !== undefined) p.js = js;
-    p.updatedAt = new Date().toISOString();
-    projects[idx] = p;
-    writeAll(projects);
-    return p;
+  async update(id, ownerKey, { title, html, css, js }) {
+    const fields = {};
+    if (title !== undefined) fields.title = title;
+    if (html !== undefined) fields.html = html;
+    if (css !== undefined) fields.css = css;
+    if (js !== undefined) fields.js = js;
+    const updated = await Project.findOneAndUpdate({ id, ownerKey }, fields, {
+      new: true,
+    }).lean();
+    return updated || null;
   },
 
   /** Delete an owner's project. Returns true if deleted. */
-  remove(id, ownerKey) {
-    const projects = readAll();
-    const next = projects.filter((p) => !(p.id === id && p.ownerKey === ownerKey));
-    if (next.length === projects.length) return false;
-    writeAll(next);
-    return true;
+  async remove(id, ownerKey) {
+    const res = await Project.deleteOne({ id, ownerKey });
+    return res.deletedCount > 0;
   },
 };
 

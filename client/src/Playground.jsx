@@ -3,6 +3,8 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { toast } from 'react-toastify'
 import Editor from '@monaco-editor/react'
 import { api } from './api'
+import { useAuth } from './AuthContext'
+import AuthModal from './AuthModal'
 import styles from './Playground.module.css'
 
 const DEFAULT_HTML = `<div class="card">
@@ -68,6 +70,9 @@ function Playground() {
   const navigate = useNavigate()
   const shareMode = Boolean(shareId)
 
+  const { user, logout } = useAuth()
+  const [authOpen, setAuthOpen] = useState(false)
+
   const [html, setHtml] = useState(DEFAULT_HTML)
   const [css, setCss] = useState(DEFAULT_CSS)
   const [js, setJs] = useState(DEFAULT_JS)
@@ -103,12 +108,13 @@ function Playground() {
     }
   }, [])
 
-  // Initial list load (debounced when searching).
+  // Initial list load (debounced when searching). Reloads when the signed-in
+  // user changes, since projects are scoped to the current account.
   useEffect(() => {
     if (shareMode) return
     const t = setTimeout(() => loadProjects(search), 250)
     return () => clearTimeout(t)
-  }, [search, shareMode, loadProjects])
+  }, [search, shareMode, loadProjects, user])
 
   // Load a shared (public) playground.
   useEffect(() => {
@@ -417,6 +423,27 @@ ${js}
             <button className={styles.shareBtn} onClick={handleShare} disabled={saving}>
               Share
             </button>
+            <div className={styles.authArea}>
+              {user ? (
+                <div className={styles.userBox}>
+                  {user.avatar ? (
+                    <img className={styles.avatar} src={user.avatar} alt="" referrerPolicy="no-referrer" />
+                  ) : (
+                    <span className={styles.avatarFallback}>
+                      {(user.name || user.email || '?').charAt(0).toUpperCase()}
+                    </span>
+                  )}
+                  <span className={styles.userName}>{user.name || user.email}</span>
+                  <button className={styles.logoutBtn} onClick={logout} title="Sign out">
+                    Sign out
+                  </button>
+                </div>
+              ) : (
+                <button className={styles.signInBtn} onClick={() => setAuthOpen(true)}>
+                  Sign in
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -499,6 +526,8 @@ ${js}
           </div>
         </div>
       </div>
+
+      {authOpen && <AuthModal onClose={() => setAuthOpen(false)} />}
     </div>
   )
 }

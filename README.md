@@ -12,21 +12,29 @@ as its own repo.
 ```
 playground-app/
 ├── client/   # Vite + React front end
-└── server/   # Express API (file-based JSON store, no external DB)
+└── server/   # Express API (MongoDB, auth + Google OAuth)
 ```
+
+> Note: `client/` and `server/` are self-contained — each has its own
+> `package.json`, `node_modules`, and `.gitignore`. There is intentionally no
+> root-level `node_modules` or `.gitignore`.
 
 ## How it works
 
-- **No login.** Each browser generates a random "owner key" (stored in
-  `localStorage`) that scopes its saved playgrounds. This gives every visitor
-  their own private history without an auth system.
+- **Accounts.** Users can sign up / sign in with email + password or **Google
+  OAuth**. A signed-in user's playgrounds are scoped to their account (via a
+  JWT), so they're available on any device after signing in.
+- **Anonymous fallback.** Without signing in, each browser generates a random
+  "owner key" (stored in `localStorage`) that scopes its saved playgrounds, so
+  visitors still get private history without logging in.
 - **Sharing.** Saving a playground assigns it a public `shareId`. The share link
   `/<host>/share/<shareId>` is viewable by anyone, no key required. Visitors can
   edit a shared playground freely, but their edits are local — saving creates a
-  **new copy** under their own owner key, so the original is never modified.
-- **Storage.** Projects are stored in `server/data/projects.json` (created
-  automatically). Swap `server/store.js` for a real database later if you want;
-  keep the same function signatures.
+  **new copy** under their own account/owner key, so the original is never
+  modified.
+- **Storage.** Users and projects are stored in **MongoDB** (via Mongoose). The
+  project store (`server/store.js`) keeps a small interface, so it can be swapped
+  for another database if needed.
 
 ## Security
 
@@ -43,10 +51,20 @@ Open two terminals.
 **Server**
 ```bash
 cd server
-cp .env.example .env      # optional; defaults are fine
+cp .env.example .env      # set MONGODB_URI, JWT_SECRET, and Google OAuth keys
 npm install
 npm run dev               # http://localhost:4000
 ```
+
+Required server env vars (see `server/.env.example`):
+
+- `MONGODB_URI` — MongoDB / Atlas connection string.
+- `JWT_SECRET` — secret used to sign auth tokens.
+- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` — Google OAuth web credentials.
+- `GOOGLE_REDIRECT_URI` — must **exactly** match an Authorized redirect URI in
+  the Google Cloud console. For local dev, add
+  `http://localhost:4000/api/auth/google/callback` there.
+- `CLIENT_URL` — where to redirect back after Google sign-in (the client app).
 
 **Client**
 ```bash
@@ -73,11 +91,19 @@ npm run dev               # http://localhost:5180
 
 ## API
 
-| Method | Path                     | Auth (x-owner-key) | Description                |
-|--------|--------------------------|--------------------|----------------------------|
-| GET    | `/api/projects?search=`  | yes                | List your saved projects   |
-| POST   | `/api/projects`          | yes                | Create a project           |
-| GET    | `/api/projects/:id`      | yes                | Get your project           |
-| PUT    | `/api/projects/:id`      | yes                | Update your project        |
-| DELETE | `/api/projects/:id`      | yes                | Delete your project        |
-| GET    | `/api/public/:shareId`   | no                 | Get a shared project       |
+Project endpoints are owner-scoped: send either an `Authorization: Bearer <jwt>`
+header (signed-in user) or an `x-owner-key` header (anonymous browser key).
+
+| Method | Path                          | Auth          | Description                       |
+|--------|-------------------------------|---------------|-----------------------------------|
+| POST   | `/api/auth/signup`            | no            | Create an account (email/pass)    |
+| POST   | `/api/auth/signin`            | no            | Sign in, returns `{ token, user }`|
+| GET    | `/api/auth/me`                | bearer        | Get the current user              |
+| GET    | `/api/auth/google`            | no            | Start Google OAuth (redirect)     |
+| GET    | `/api/auth/google/callback`   | no            | Google OAuth callback             |
+| GET    | `/api/projects?search=`       | owner         | List your saved projects          |
+| POST   | `/api/projects`               | owner         | Create a project                  |
+| GET    | `/api/projects/:id`           | owner         | Get your project                  |
+| PUT    | `/api/projects/:id`           | owner         | Update your project               |
+| DELETE | `/api/projects/:id`           | owner         | Delete your project               |
+| GET    | `/api/public/:shareId`        | no            | Get a shared project              |

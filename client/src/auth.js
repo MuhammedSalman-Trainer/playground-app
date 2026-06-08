@@ -4,7 +4,7 @@
  */
 const TOKEN_STORAGE = 'playground_token'
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000'
+const API_URL = import.meta.env.VITE_API_URL || ''
 
 export function getToken() {
   return localStorage.getItem(TOKEN_STORAGE)

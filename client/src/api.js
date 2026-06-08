@@ -2,6 +2,7 @@ import { getOwnerKey } from './owner'
 import { getToken } from './auth'
 const API_URL = import.meta.env.VITE_API_URL || ''
 
+
 async function request(endpoint, options = {}, withOwner = true) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) }
   if (withOwner) {
